@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NeonMail — Single-File PHP Webmail PWA Gallery</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans JP", sans-serif;
+      max-width: 1120px; margin: 0 auto; padding: 32px 20px 64px;
+      line-height: 1.65; background: #0b1120; color: #e2e8f0;
+    }
+    h1 { font-size: 1.9rem; margin: 0 0 8px; color: #f8fafc; }
+    p.lead { color: #94a3b8; margin: 0 0 24px; }
+    a { color: #60a5fa; text-decoration: none; font-weight: 600; }
+    a:hover { text-decoration: underline; }
+    .grid { display: grid; gap: 28px; margin-top: 28px; }
+    figure { margin: 0; background: #111827; border: 1px solid #1f2937; border-radius: 14px; overflow: hidden; }
+    figure img { display: block; width: 100%; height: auto; }
+    figcaption { padding: 12px 16px; font-size: 0.92rem; color: #cbd5e1; border-top: 1px solid #1f2937; }
+  </style>
+</head>
+<body>
+  <h1>NeonMail — Single-File PHP Webmail PWA</h1>
+  <p class="lead">
+    1つの PHP ファイル（<code>index.php</code>）だけでデプロイできる Gmail 風モダン Webメール PWA のスクリーンショットギャラリー（すべて架空デモデータ）。<br>
+    Repository: <a href="https://github.com/GitHub30/neon-roundcube">github.com/GitHub30/neon-roundcube</a>
+  </p>
+  <div class="grid">
+    <figure><img src="./images/01-pc-light-split.png" alt="NeonMail PC Light Split Pane" loading="lazy"><figcaption>PC ライトモード（分割ペイン・文字化けゼロ・URL自動リンク・コピーアイコン・添付ファイル）</figcaption></figure>
+    <figure><img src="./images/02-pc-dark-html.png" alt="NeonMail PC Dark HTML Email" loading="lazy"><figcaption>PC ダークモード（サンドボックス HTML メール表示・外部トラッキング画像ブロック）</figcaption></figure>
+    <figure><img src="./images/03-connect-ptr-dialog.png" alt="NeonMail Connect Dialog with PTR Discovery" loading="lazy"><figcaption>接続ダイアログ（ドメインIP→逆引きPTR自動解決・パスワード表示切替・IMAP/SMTP詳細設定）</figcaption></figure>
+    <figure><img src="./images/04-multi-account-compose.png" alt="NeonMail Multi-Account and Compose" loading="lazy"><figcaption>マルチアカウント切替ポップオーバー＆フローティングメール作成パネル</figcaption></figure>
+    <figure><img src="./images/05-responsive-showcase.png" alt="NeonMail Responsive Tablet and Mobile Showcase" loading="lazy"><figcaption>Tablet / Mobile（ライト・ダークモード）レスポンシブ表示</figcaption></figure>
+    <figure><img src="./images/06-lighthouse-100x5.png" alt="NeonMail Lighthouse 100x5 Scorecard" loading="lazy"><figcaption>Lighthouse v13.9.1 Desktop / Mobile 全5カテゴリ 100点レポート</figcaption></figure>
+  </div>
+</body>
+</html>

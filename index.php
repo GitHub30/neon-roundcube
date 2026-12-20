@@ -1286,6 +1286,9 @@ final class NmMime
             }
         }
 
+        // Automatically turn bare http(s) URLs in non-link HTML text nodes into safe clickable links
+        self::linkifyDomTextNodes($dom, $xpath);
+
         // Preserve sanitized <head> <style> elements + <body> inner HTML without duplicating body styles
         $styleHtml = '';
         $headNode = $dom->getElementsByTagName('head')->item(0);
@@ -1306,6 +1309,76 @@ final class NmMime
             'html' => $styleHtml . $bodyHtml,
             'hasRemoteImages' => $hasRemoteImages,
         ];
+    }
+
+    private static function linkifyDomTextNodes(DOMDocument $dom, DOMXPath $xpath): void
+    {
+        $textNodes = $xpath->query('//body//text()[not(ancestor::a) and not(ancestor::style) and not(ancestor::script)]');
+        if ($textNodes === false) {
+            return;
+        }
+        $pattern = '/https?:\/\/[^\s<>"\'\x{3000}-\x{9FFF}\x{FF00}-\x{FFEF}]+/u';
+        foreach (iterator_to_array($textNodes) as $node) {
+            if (!$node instanceof DOMText || $node->parentNode === null) {
+                continue;
+            }
+            $val = $node->nodeValue;
+            if ($val === null || !str_contains($val, 'http')) {
+                continue;
+            }
+            if (!preg_match_all($pattern, $val, $matches, PREG_OFFSET_CAPTURE)) {
+                continue;
+            }
+            $frag = $dom->createDocumentFragment();
+            $cursor = 0;
+            foreach ($matches[0] as [$rawUrl, $offset]) {
+                if ($offset > $cursor) {
+                    $frag->appendChild($dom->createTextNode(substr($val, $cursor, $offset - $cursor)));
+                }
+                [$cleanUrl, $trail] = self::trimTrailingUrlPunctuation($rawUrl);
+                if (filter_var($cleanUrl, FILTER_VALIDATE_URL) !== false && preg_match('/^https?:\/\//i', $cleanUrl)) {
+                    $a = $dom->createElement('a');
+                    $a->setAttribute('href', $cleanUrl);
+                    $a->setAttribute('target', '_blank');
+                    $a->setAttribute('rel', 'noopener noreferrer');
+                    $a->appendChild($dom->createTextNode($cleanUrl));
+                    $frag->appendChild($a);
+                } else {
+                    $frag->appendChild($dom->createTextNode($cleanUrl));
+                }
+                if ($trail !== '') {
+                    $frag->appendChild($dom->createTextNode($trail));
+                }
+                $cursor = $offset + strlen($rawUrl);
+            }
+            if ($cursor < strlen($val)) {
+                $frag->appendChild($dom->createTextNode(substr($val, $cursor)));
+            }
+            $node->parentNode->replaceChild($frag, $node);
+        }
+    }
+
+    private static function trimTrailingUrlPunctuation(string $url): array
+    {
+        $trail = '';
+        while ($url !== '') {
+            $last = mb_substr($url, -1, 1, 'UTF-8');
+            if ($last === ')') {
+                if (substr_count($url, ')') > substr_count($url, '(')) {
+                    $url = substr($url, 0, -1);
+                    $trail = ')' . $trail;
+                    continue;
+                }
+                break;
+            }
+            if (in_array($last, ['.', ',', ';', ':', '!', '?', '>', ']', '}', "'", '"', '。', '、', '」', '』', '）', '】', '〉', '》', '〕', '・'], true)) {
+                $url = mb_substr($url, 0, -1, 'UTF-8');
+                $trail = $last . $trail;
+                continue;
+            }
+            break;
+        }
+        return [$url, $trail];
     }
 }
 
@@ -4120,6 +4193,13 @@ button {
   margin: 0;
   font-family: var(--font-sans);
 }
+.mail-body-text a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-all;
+}
+.mail-body-text a:hover { color: var(--accent-hover); }
 .mail-body-frame {
   width: 100%;
   min-height: 280px;
@@ -5351,6 +5431,60 @@ html[data-theme="dark"] .toast {
       .replace(/'/g, '&#39;');
   }
 
+  function linkifyPlainText(text) {
+    const src = String(text ?? '');
+    if (!src) return '';
+    const re = /(https?:\/\/[^\s<>"'\u3000-\u9FFF\uFF00-\uFFEF]+)|([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g;
+    const trailChars = new Set(['.', ',', ';', ':', '!', '?', '>', ']', '}', "'", '"', '。', '、', '」', '』', '）', '】', '〉', '》', '〕', '・']);
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) out += esc(src.slice(last, m.index));
+      if (m[1]) {
+        let url = m[1];
+        let trail = '';
+        while (url.length > 0) {
+          const ch = url[url.length - 1];
+          if (ch === ')') {
+            const opens = (url.match(/\(/g) || []).length;
+            const closes = (url.match(/\)/g) || []).length;
+            if (closes > opens) {
+              url = url.slice(0, -1);
+              trail = ')' + trail;
+              continue;
+            }
+            break;
+          }
+          if (trailChars.has(ch)) {
+            url = url.slice(0, -1);
+            trail = ch + trail;
+            continue;
+          }
+          break;
+        }
+        let valid = false;
+        try {
+          const parsed = new URL(url);
+          valid = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {}
+        out += valid
+          ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>${esc(trail)}`
+          : esc(m[1]);
+      } else if (m[2]) {
+        const prev = m.index > 0 ? src[m.index - 1] : '';
+        if (prev && /[A-Za-z0-9._%+\-/:]/.test(prev)) {
+          out += esc(m[2]);
+        } else {
+          out += `<a href="mailto:${esc(m[2])}" data-compose-to="${esc(m[2])}">${esc(m[2])}</a>`;
+        }
+      }
+      last = re.lastIndex;
+    }
+    if (last < src.length) out += esc(src.slice(last));
+    return out;
+  }
+
   function copyBtnHtml(email) {
     if (!email) return '';
     return `<button type="button" class="copy-email-btn" data-copy-email="${esc(email)}" aria-label="${esc(email)} をコピー" title="${esc(email)} をコピー">${COPY_ICON_SVG}</button>`;
@@ -5866,7 +6000,7 @@ html[data-theme="dark"] .toast {
     if (msg.html) {
       html += `<iframe class="mail-body-frame" id="mail-html-iframe" title="メール本文" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" style="height:60vh"></iframe>`;
     } else {
-      html += `<pre class="mail-body-text">${esc(msg.text || '(本文なし)')}</pre>`;
+      html += `<pre class="mail-body-text">${linkifyPlainText(msg.text || '(本文なし)')}</pre>`;
     }
 
     if (msg.attachments && msg.attachments.length > 0) {
@@ -5915,6 +6049,12 @@ html[data-theme="dark"] .toast {
     $('btn-forward')?.addEventListener('click', () => openReplyCompose('forward'));
     el.readerBody.querySelectorAll('[data-download-att]').forEach((btn) => {
       btn.addEventListener('click', () => downloadAttachment(Number(btn.dataset.downloadAtt)));
+    });
+    el.readerBody.querySelectorAll('[data-compose-to]').forEach((a) => {
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        openCompose({ to: a.dataset.composeTo });
+      });
     });
   }
 

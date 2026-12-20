@@ -2917,18 +2917,51 @@ if (isset($_GET['api'])) {
 
         if ($action === 'sync') {
             $folder = (string)($body['folder'] ?? 'INBOX');
+            $force = !empty($body['force']);
+            $page = (int)($body['page'] ?? 1);
+            $limit = (int)($body['limit'] ?? 30);
+            $filter = (string)($body['filter'] ?? 'all');
+            $query = (string)($body['query'] ?? '');
+
             $imap = new NmImapClient();
             $imap->connect($cfg['imapHost'], $cfg['imapPort'], $cfg['imapEnc'], $cfg['verifyPeer']);
             $imap->login($cfg['user'], $cfg['password']);
             $folderStatus = $imap->getFolderStatus($folder);
             $inboxStatus = (strcasecmp($folder, 'INBOX') === 0) ? $folderStatus : $imap->getFolderStatus('INBOX');
-            $imap->disconnect();
-            nm_json_response([
+
+            $knownUidnext = isset($body['knownUidnext']) && is_numeric($body['knownUidnext']) ? (int)$body['knownUidnext'] : null;
+            $knownMessages = isset($body['knownMessages']) && is_numeric($body['knownMessages']) ? (int)$body['knownMessages'] : null;
+            $knownUnseen = isset($body['knownUnseen']) && is_numeric($body['knownUnseen']) ? (int)$body['knownUnseen'] : null;
+            $knownInboxUnseen = isset($body['knownInboxUnseen']) && is_numeric($body['knownInboxUnseen']) ? (int)$body['knownInboxUnseen'] : null;
+
+            $changed = $force
+                || $knownUidnext === null
+                || $knownUidnext !== $folderStatus['uidnext']
+                || $knownMessages !== $folderStatus['messages']
+                || $knownUnseen !== $folderStatus['unseen']
+                || ($knownInboxUnseen !== null && $knownInboxUnseen !== $inboxStatus['unseen']);
+
+            $payload = [
                 'ok' => true,
+                'changed' => $changed,
                 'folder' => $folder,
                 'folderStatus' => $folderStatus,
                 'inboxStatus' => $inboxStatus,
-            ]);
+            ];
+
+            if ($changed) {
+                $payload['folders'] = $imap->listFolders();
+                $payload['quota'] = $imap->getQuota();
+                $payload['list'] = $imap->listMessages($folder, $page, $limit, $filter, $query);
+                // Re-read status after EXAMINE/listMessages for strict consistency
+                $payload['folderStatus'] = $imap->getFolderStatus($folder);
+                $payload['inboxStatus'] = (strcasecmp($folder, 'INBOX') === 0)
+                    ? $payload['folderStatus']
+                    : $imap->getFolderStatus('INBOX');
+            }
+
+            $imap->disconnect();
+            nm_json_response($payload);
         }
 
         if ($action === 'message') {
@@ -4256,18 +4289,59 @@ button {
   max-height: 220px;
   overflow-y: auto;
 }
+.acct-item-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-sm);
+}
+.acct-item-row.active { background: var(--accent-soft); }
+.acct-item-row:hover { background: var(--bg-hover); }
+.acct-item-row.active:hover { background: var(--accent-soft); }
 .acct-item {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   text-align: left;
   transition: background-color 0.12s ease;
 }
-.acct-item:hover { background: var(--bg-hover); }
-.acct-item.active { background: var(--accent-soft); }
+.acct-item:hover { background: transparent; }
+.acct-item.active { background: transparent; }
+
+.copy-email-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  color: var(--ink-muted);
+  flex-shrink: 0;
+  vertical-align: middle;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.copy-email-btn:hover { background: var(--bg-hover); color: var(--ink-primary); }
+.copy-email-btn.copied { color: var(--success); background: var(--success-soft); }
+.copy-email-btn svg { width: 15px; height: 15px; display: block; }
+
+.addr-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+}
+.addr-item .copy-email-btn {
+  width: 24px;
+  height: 24px;
+}
+.addr-item .copy-email-btn svg {
+  width: 14px;
+  height: 14px;
+}
 
 /* Modals */
 .modal-backdrop {
@@ -4536,7 +4610,7 @@ kbd {
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-md);
   font-size: 0.88rem;
-  pointer-events: auto;
+  pointer-events: none;
   max-width: min(400px, calc(100vw - 40px));
 }
 html[data-theme="dark"] .toast {
@@ -4599,7 +4673,7 @@ html[data-theme="dark"] .toast {
   .topbar-actions { gap: 2px; }
   .account-trigger { padding: 2px; border-color: transparent; background: transparent; width: 36px; height: 36px; justify-content: center; }
   .account-trigger-email { display: none; }
-  #btn-shortcuts { display: none; }
+  #btn-shortcuts, #btn-copy-header-email { display: none; }
   .workspace { padding: 0; }
   .main-pane { border-radius: 0; border-left: none; border-right: none; border-bottom: none; }
 
@@ -4696,6 +4770,9 @@ html[data-theme="dark"] .toast {
       <button type="button" class="account-trigger" id="btn-account-menu" aria-label="アカウント切替・管理" aria-expanded="false" aria-controls="account-popover">
         <span class="avatar" id="header-avatar" style="background:#0b57d0">+</span>
         <span class="account-trigger-email" id="header-email">未接続</span>
+      </button>
+      <button type="button" class="icon-btn" id="btn-copy-header-email" aria-label="自分のメールアドレスをコピー" title="自分のメールアドレスをコピー" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
       </button>
     </div>
   </header>
@@ -4844,6 +4921,9 @@ html[data-theme="dark"] .toast {
       <div class="acct-email" id="pop-email">接続ダイアログから追加してください</div>
       <div class="acct-server" id="pop-server"></div>
     </div>
+    <button type="button" class="copy-email-btn" id="btn-copy-pop-email" aria-label="メールアドレスをコピー" title="メールアドレスをコピー" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+    </button>
   </div>
   <div class="acct-list" id="popover-account-list"></div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border)">
@@ -5095,7 +5175,7 @@ html[data-theme="dark"] .toast {
   const STORAGE_THEME = 'neonmail_theme';
   const STORAGE_SPLIT = 'neonmail_split_mode';
   const PAGE_SIZE = 30;
-  const MIN_AUTO_SYNC_MS = 10000;
+  const MIN_AUTO_SYNC_MS = 1500;
   const POLL_INTERVAL_MS = 60000;
 
   const AVATAR_PALETTE = [
@@ -5123,7 +5203,10 @@ html[data-theme="dark"] .toast {
     splitMode: false,
     lastSyncStatus: null,
     lastSyncAt: 0,
-    isSyncing: false,
+    syncCount: 0,
+    isCheckingSync: false,
+    pendingSync: false,
+    wasHidden: false,
     editingAccountId: null,
     moveTargetUids: [],
     composeAttachments: [],
@@ -5154,6 +5237,7 @@ html[data-theme="dark"] .toast {
     iconTheme: $('icon-theme'),
     btnShortcuts: $('btn-shortcuts'),
     btnAccountMenu: $('btn-account-menu'),
+    btnCopyHeaderEmail: $('btn-copy-header-email'),
     headerAvatar: $('header-avatar'),
     headerEmail: $('header-email'),
     btnCompose: $('btn-compose'),
@@ -5194,6 +5278,7 @@ html[data-theme="dark"] .toast {
     popName: $('pop-name'),
     popEmail: $('pop-email'),
     popServer: $('pop-server'),
+    btnCopyPopEmail: $('btn-copy-pop-email'),
     popoverAccountList: $('popover-account-list'),
     btnAddAccount: $('btn-add-account'),
     btnEditAccount: $('btn-edit-account'),
@@ -5254,6 +5339,9 @@ html[data-theme="dark"] .toast {
   // ==========================================================================
   // Utilities
   // ==========================================================================
+  const COPY_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>';
+  const CHECK_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+
   function esc(str) {
     return String(str ?? '')
       .replace(/&/g, '&amp;')
@@ -5261,6 +5349,53 @@ html[data-theme="dark"] .toast {
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function copyBtnHtml(email) {
+    if (!email) return '';
+    return `<button type="button" class="copy-email-btn" data-copy-email="${esc(email)}" aria-label="${esc(email)} をコピー" title="${esc(email)} をコピー">${COPY_ICON_SVG}</button>`;
+  }
+
+  async function copyEmail(email, btn = null) {
+    const text = String(email || '').trim();
+    if (!text) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        document.body.appendChild(ta);
+        ta.focus({ preventScroll: true });
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch {}
+    }
+    if (!copied) {
+      toast('クリップボードへのコピーに失敗しました');
+      return;
+    }
+    toast(`${text} をコピーしました`);
+    if (btn) {
+      clearTimeout(btn._copyTimer);
+      btn.classList.add('copied');
+      btn.innerHTML = CHECK_ICON_SVG;
+      btn._copyTimer = setTimeout(() => {
+        btn.classList.remove('copied');
+        btn.innerHTML = COPY_ICON_SVG;
+      }, 1600);
+    }
   }
 
   function avatarColor(seed) {
@@ -5374,6 +5509,7 @@ html[data-theme="dark"] .toast {
   async function apiCall(action, payload) {
     const res = await fetch(`?api=${encodeURIComponent(action)}`, {
       method: 'POST',
+      cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
@@ -5461,11 +5597,15 @@ html[data-theme="dark"] .toast {
       el.headerAvatar.textContent = '+';
       el.headerAvatar.style.background = '#0b57d0';
       el.headerEmail.textContent = '接続';
+      el.btnCopyHeaderEmail.hidden = true;
+      el.btnCopyHeaderEmail.removeAttribute('data-copy-email');
       el.popAvatar.textContent = '?';
       el.popAvatar.style.background = '#0b57d0';
       el.popName.textContent = 'アカウント未接続';
       el.popEmail.textContent = '「アカウントを追加」から接続できます';
       el.popServer.textContent = '';
+      el.btnCopyPopEmail.hidden = true;
+      el.btnCopyPopEmail.removeAttribute('data-copy-email');
       el.btnEditAccount.hidden = true;
       el.btnRemoveAccount.hidden = true;
       el.popoverAccountList.innerHTML = '';
@@ -5477,10 +5617,18 @@ html[data-theme="dark"] .toast {
     el.headerAvatar.textContent = init;
     el.headerAvatar.style.background = color;
     el.headerEmail.textContent = acct.user;
+    el.btnCopyHeaderEmail.hidden = false;
+    el.btnCopyHeaderEmail.dataset.copyEmail = acct.user;
+    el.btnCopyHeaderEmail.title = `${acct.user} をコピー`;
+    el.btnCopyHeaderEmail.setAttribute('aria-label', `${acct.user} をコピー`);
     el.popAvatar.textContent = init;
     el.popAvatar.style.background = color;
     el.popName.textContent = acct.displayName || acct.user.split('@')[0];
     el.popEmail.textContent = acct.user;
+    el.btnCopyPopEmail.hidden = false;
+    el.btnCopyPopEmail.dataset.copyEmail = acct.user;
+    el.btnCopyPopEmail.title = `${acct.user} をコピー`;
+    el.btnCopyPopEmail.setAttribute('aria-label', `${acct.user} をコピー`);
     const hostLabel = acct.resolvedHost || acct.imapHost || 'PTR自動解決';
     el.popServer.textContent = `IMAP/SMTP: ${hostLabel}`;
     el.btnEditAccount.hidden = false;
@@ -5495,14 +5643,17 @@ html[data-theme="dark"] .toast {
       const isActive = a.id === state.activeId;
       const bg = avatarColor(a.user);
       const label = esc(a.displayName || a.user.split('@')[0]);
-      return `<button type="button" class="acct-item ${isActive ? 'active' : ''}" data-switch-account="${esc(a.id)}">
-        <span class="avatar" style="background:${bg}">${esc(avatarInitial(a.displayName || a.user))}</span>
-        <span class="acct-meta">
-          <span class="acct-name" style="display:block">${label}</span>
-          <span class="acct-email" style="display:block">${esc(a.user)}</span>
-        </span>
-        ${isActive ? '<span style="font-size:0.75rem;font-weight:700;color:var(--accent)">使用中</span>' : ''}
-      </button>`;
+      return `<div class="acct-item-row ${isActive ? 'active' : ''}">
+        <button type="button" class="acct-item ${isActive ? 'active' : ''}" data-switch-account="${esc(a.id)}">
+          <span class="avatar" style="background:${bg}">${esc(avatarInitial(a.displayName || a.user))}</span>
+          <span class="acct-meta">
+            <span class="acct-name" style="display:block">${label}</span>
+            <span class="acct-email" style="display:block">${esc(a.user)}</span>
+          </span>
+          ${isActive ? '<span style="font-size:0.75rem;font-weight:700;color:var(--accent)">使用中</span>' : ''}
+        </button>
+        ${copyBtnHtml(a.user)}
+      </div>`;
     }).join('');
   }
 
@@ -5679,9 +5830,14 @@ html[data-theme="dark"] .toast {
     el.btnReaderHeaders.setAttribute('aria-pressed', String(state.showRawHeaders));
 
     const from0 = msg.from?.[0] || { name: '(不明)', email: '' };
-    const formatAddrs = (list) => (list || []).map((a) => a.email && a.name !== a.email ? `${a.name} <${a.email}>` : (a.email || a.name)).join(', ');
-    const toStr = formatAddrs(msg.to);
-    const ccStr = formatAddrs(msg.cc);
+    const formatAddrHtml = (list) => (list || []).map((a) => {
+      const label = a.email && a.name && a.name !== a.email
+        ? `${esc(a.name)} &lt;${esc(a.email)}&gt;`
+        : esc(a.email || a.name);
+      return `<span class="addr-item"><span>${label}</span>${a.email ? copyBtnHtml(a.email) : ''}</span>`;
+    }).join(', ');
+    const toHtml = formatAddrHtml(msg.to);
+    const ccHtml = formatAddrHtml(msg.cc);
 
     let html = `
       <div class="reader-subject-row">
@@ -5692,11 +5848,11 @@ html[data-theme="dark"] .toast {
         <div class="reader-sender-info">
           <div class="reader-sender-line">
             <span class="reader-sender-name">${esc(from0.name || from0.email)}</span>
-            ${from0.email ? `<span class="reader-sender-email">&lt;${esc(from0.email)}&gt;</span>` : ''}
+            ${from0.email ? `<span class="addr-item"><span class="reader-sender-email">&lt;${esc(from0.email)}&gt;</span>${copyBtnHtml(from0.email)}</span>` : ''}
             <span class="reader-date">${esc(formatFullDate(msg.timestamp, msg.date))}</span>
           </div>
-          ${toStr ? `<div class="reader-recipients">宛先: ${esc(toStr)}</div>` : ''}
-          ${ccStr ? `<div class="reader-recipients">Cc: ${esc(ccStr)}</div>` : ''}
+          ${toHtml ? `<div class="reader-recipients">宛先: ${toHtml}</div>` : ''}
+          ${ccHtml ? `<div class="reader-recipients">Cc: ${ccHtml}</div>` : ''}
         </div>
       </div>`;
 
@@ -5766,8 +5922,25 @@ html[data-theme="dark"] .toast {
   // Mail Data Operations
   // ==========================================================================
   function setSyncing(flag) {
-    state.isSyncing = flag;
-    el.syncDot.classList.toggle('syncing', flag);
+    state.syncCount = Math.max(0, state.syncCount + (flag ? 1 : -1));
+    el.syncDot.classList.toggle('syncing', state.syncCount > 0);
+  }
+
+  function applySessionData(data) {
+    state.folders = data.folders || [];
+    state.quota = data.quota || null;
+    state.currentFolder = data.initialList?.folder || 'INBOX';
+    state.messages = data.initialList?.messages || [];
+    state.total = data.initialList?.total || 0;
+    state.page = 1;
+    const curFolderObj = state.folders.find((f) => f.name === state.currentFolder);
+    state.lastSyncStatus = curFolderObj
+      ? { messages: curFolderObj.messages, unseen: curFolderObj.unseen, uidnext: curFolderObj.uidnext }
+      : null;
+    state.lastSyncAt = Date.now();
+    renderFolders();
+    renderMailList();
+    startPolling();
   }
 
   async function loadAccountSession(acct, preloaded = null) {
@@ -5787,18 +5960,7 @@ html[data-theme="dark"] .toast {
     renderAccountUi();
 
     if (preloaded) {
-      state.folders = preloaded.folders || [];
-      state.quota = preloaded.quota || null;
-      state.currentFolder = preloaded.initialList?.folder || 'INBOX';
-      state.messages = preloaded.initialList?.messages || [];
-      state.total = preloaded.initialList?.total || 0;
-      state.page = 1;
-      const curFolderObj = state.folders.find((f) => f.name === state.currentFolder);
-      state.lastSyncStatus = curFolderObj ? { messages: curFolderObj.messages, unseen: curFolderObj.unseen, uidnext: curFolderObj.uidnext } : null;
-      state.lastSyncAt = Date.now();
-      renderFolders();
-      renderMailList();
-      startPolling();
+      applySessionData(preloaded);
       return;
     }
 
@@ -5812,13 +5974,13 @@ html[data-theme="dark"] .toast {
         saveAccounts();
       }
       renderAccountUi();
-      await loadAccountSession(acct, data);
+      applySessionData(data);
     } catch (err) {
       if (seq !== state.sessionSeq) return;
       toast(`接続エラー: ${err.message}`, 5000);
       openConnectModal(acct, err.message);
     } finally {
-      if (seq === state.sessionSeq) setSyncing(false);
+      setSyncing(false);
     }
   }
 
@@ -5860,7 +6022,7 @@ html[data-theme="dark"] .toast {
       if (sSeq !== state.sessionSeq || lSeq !== state.listSeq) return;
       toast(`メール一覧の取得に失敗: ${err.message}`, 4500);
     } finally {
-      if (sSeq === state.sessionSeq && lSeq === state.listSeq) setSyncing(false);
+      setSyncing(false);
     }
   }
 
@@ -5871,22 +6033,23 @@ html[data-theme="dark"] .toast {
     const lSeq = ++state.listSeq;
     setSyncing(true);
     try {
-      const [fData, lData] = await Promise.all([
-        apiCall('folders', buildAuthPayload(acct)),
-        apiCall('list', buildAuthPayload(acct, {
-          folder: state.currentFolder,
-          page: state.page,
-          limit: PAGE_SIZE,
-          filter: state.filter === 'flagged_virtual' ? 'flagged' : state.filter,
-          query: state.query,
-        })),
-      ]);
+      const apiFilter = state.filter === 'flagged_virtual' ? 'flagged' : state.filter;
+      const data = await apiCall('sync', buildAuthPayload(acct, {
+        folder: state.currentFolder,
+        page: state.page,
+        limit: PAGE_SIZE,
+        filter: apiFilter,
+        query: state.query,
+        force: true,
+      }));
       if (sSeq !== state.sessionSeq || lSeq !== state.listSeq) return;
-      state.folders = fData.folders || state.folders;
-      state.quota = fData.quota ?? state.quota;
-      state.messages = lData.messages || [];
-      state.total = lData.total || 0;
-      if (lData.status) state.lastSyncStatus = lData.status;
+      if (data.folders) state.folders = data.folders;
+      if (data.quota !== undefined) state.quota = data.quota;
+      if (data.list) {
+        state.messages = data.list.messages || [];
+        state.total = data.list.total || 0;
+      }
+      if (data.folderStatus) state.lastSyncStatus = data.folderStatus;
       state.lastSyncAt = Date.now();
       renderFolders();
       renderMailList();
@@ -5895,50 +6058,82 @@ html[data-theme="dark"] .toast {
       if (sSeq !== state.sessionSeq || lSeq !== state.listSeq) return;
       if (!silent) toast(`更新に失敗しました: ${err.message}`, 4500);
     } finally {
-      if (sSeq === state.sessionSeq && lSeq === state.listSeq) setSyncing(false);
+      setSyncing(false);
     }
   }
 
   /**
-   * Lightweight check triggered automatically when returning to the browser tab or on periodic poll.
+   * Atomic single-connection sync triggered when returning to the tab/window or on periodic poll.
    */
   async function checkForNewMail(reason = 'auto') {
     const acct = activeAccount();
-    if (!acct || state.isSyncing) return;
+    if (!acct) return;
+    if (state.isCheckingSync) {
+      // Queue one follow-up sync instead of dropping a tab-return trigger
+      if (reason === 'visibility' || reason === 'focus' || reason === 'force' || reason === 'online') {
+        state.pendingSync = true;
+      }
+      return;
+    }
+
     const now = Date.now();
-    if (reason !== 'force' && now - state.lastSyncAt < MIN_AUTO_SYNC_MS) return;
+    const bypassCooldown = reason === 'force' || reason === 'online' || (reason === 'visibility' && state.wasHidden);
+    if (!bypassCooldown && now - state.lastSyncAt < MIN_AUTO_SYNC_MS) return;
+    if (reason === 'visibility') state.wasHidden = false;
 
     const sSeq = state.sessionSeq;
     const folderAtStart = state.currentFolder;
+    const prev = state.lastSyncStatus;
+    const inboxObj = findFolderByRole('inbox');
+    const prevInboxUnseen = inboxObj ? inboxObj.unseen : null;
+    const apiFilter = state.filter === 'flagged_virtual' ? 'flagged' : state.filter;
+
+    state.isCheckingSync = true;
     setSyncing(true);
     try {
-      const data = await apiCall('sync', buildAuthPayload(acct, { folder: folderAtStart }));
+      const data = await apiCall('sync', buildAuthPayload(acct, {
+        folder: folderAtStart,
+        page: state.page,
+        limit: PAGE_SIZE,
+        filter: apiFilter,
+        query: state.query,
+        knownUidnext: prev ? prev.uidnext : null,
+        knownMessages: prev ? prev.messages : null,
+        knownUnseen: prev ? prev.unseen : null,
+        knownInboxUnseen: prevInboxUnseen,
+      }));
       if (sSeq !== state.sessionSeq || folderAtStart !== state.currentFolder) return;
+
       state.lastSyncAt = Date.now();
-      const prev = state.lastSyncStatus;
       const cur = data.folderStatus;
-      const inboxObj = findFolderByRole('inbox');
-      const prevInboxUnseen = inboxObj ? inboxObj.unseen : 0;
 
-      const changed = !prev
-        || prev.uidnext !== cur.uidnext
-        || prev.messages !== cur.messages
-        || prev.unseen !== cur.unseen
-        || (inboxObj && data.inboxStatus && inboxObj.unseen !== data.inboxStatus.unseen);
-
-      if (changed) {
-        const hadNew = prev && cur.uidnext > prev.uidnext;
-        const inboxNew = data.inboxStatus && data.inboxStatus.unseen > prevInboxUnseen;
-        state.lastSyncStatus = cur;
-        await refreshAll(true);
+      if (data.changed) {
+        const hadNew = prev && cur && cur.uidnext > prev.uidnext;
+        const inboxNew = prevInboxUnseen !== null && data.inboxStatus && data.inboxStatus.unseen > prevInboxUnseen;
+        if (data.folders) state.folders = data.folders;
+        if (data.quota !== undefined) state.quota = data.quota;
+        if (data.list) {
+          state.messages = data.list.messages || [];
+          state.total = data.list.total || 0;
+        }
+        if (cur) state.lastSyncStatus = cur;
+        renderFolders();
+        renderMailList();
         if (hadNew || inboxNew) {
           toast('新しいメールを受信しました');
         }
+      } else if (cur) {
+        state.lastSyncStatus = cur;
       }
     } catch {
-      // Silent during background tab-return sync
+      // Do not advance lastSyncStatus on failure so the next check retries cleanly
     } finally {
-      if (sSeq === state.sessionSeq) setSyncing(false);
+      state.isCheckingSync = false;
+      setSyncing(false);
+      if (state.pendingSync) {
+        state.pendingSync = false;
+        setTimeout(() => checkForNewMail('force'), 200);
+      }
     }
   }
 
@@ -6603,6 +6798,12 @@ html[data-theme="dark"] .toast {
 
     el.btnAccountMenu.addEventListener('click', (e) => { e.stopPropagation(); toggleAccountPopover(); });
     document.addEventListener('click', (e) => {
+      const copyBtn = e.target.closest('[data-copy-email]');
+      if (copyBtn) {
+        e.stopPropagation();
+        copyEmail(copyBtn.dataset.copyEmail, copyBtn);
+        return;
+      }
       if (el.accountPopover.classList.contains('open') && !el.accountPopover.contains(e.target) && !el.btnAccountMenu.contains(e.target)) {
         closeAccountPopover();
       }
@@ -6838,14 +7039,22 @@ html[data-theme="dark"] .toast {
     // Keyboard shortcuts
     document.addEventListener('keydown', handleKeydown);
 
-    // Automatic new-mail check when returning to the tab / window
+    // Automatic new-mail check when returning to the tab / window / PWA
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'hidden') {
+        state.wasHidden = true;
+      } else if (document.visibilityState === 'visible') {
         checkForNewMail('visibility');
       }
     });
     window.addEventListener('focus', () => {
       checkForNewMail('focus');
+    });
+    window.addEventListener('pageshow', (e) => {
+      if (e.persisted) checkForNewMail('force');
+    });
+    window.addEventListener('online', () => {
+      checkForNewMail('online');
     });
   }
 

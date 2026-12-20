@@ -130,6 +130,9 @@ https://your-domain.example/?user=admin@example.com&password=your_password
 | `#` / `Delete` | 削除（ゴミ箱へ移動） |
 | `Shift+R` | 最新メールを手動更新 |
 | `g` → `i` / `s` / `t` / `d` | 受信トレイ / スター付き / 送信済み / 下書きへ移動 |
+| `]` / `[` | 次 / 前のメールアカウントへ切替 |
+| `1` 〜 `9` | 1〜9番目のメールアカウントへ直接切替 |
+| `g` → `a` | アカウント切替メニューを開く |
 | `Ctrl+Enter` / `Cmd+Enter` | 作成画面からメール送信 |
 | `?` | ショートカット一覧を表示 |
 

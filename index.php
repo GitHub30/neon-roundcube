@@ -4391,6 +4391,12 @@ button {
 }
 .acct-item:hover { background: transparent; }
 .acct-item.active { background: transparent; }
+.acct-kbd {
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
 
 .copy-email-btn {
   display: inline-flex;
@@ -5172,6 +5178,9 @@ html[data-theme="dark"] .toast {
         <div class="kbd-row"><span>最新メールを取得</span><kbd>Shift+R</kbd></div>
         <div class="kbd-row"><span>受信トレイへ移動</span><span><kbd>g</kbd> → <kbd>i</kbd></span></div>
         <div class="kbd-row"><span>送信済みへ移動</span><span><kbd>g</kbd> → <kbd>t</kbd></span></div>
+        <div class="kbd-row"><span>次 / 前のアカウント</span><span><kbd>]</kbd> / <kbd>[</kbd></span></div>
+        <div class="kbd-row"><span>アカウント番号切替</span><span><kbd>1</kbd> 〜 <kbd>9</kbd></span></div>
+        <div class="kbd-row"><span>アカウントメニュー</span><span><kbd>g</kbd> → <kbd>a</kbd></span></div>
         <div class="kbd-row"><span>作成画面から送信</span><kbd>Ctrl+Enter</kbd></div>
       </div>
     </div>
@@ -5773,18 +5782,21 @@ html[data-theme="dark"] .toast {
       return;
     }
 
-    el.popoverAccountList.innerHTML = state.accounts.map((a) => {
+    el.popoverAccountList.innerHTML = state.accounts.map((a, idx) => {
       const isActive = a.id === state.activeId;
       const bg = avatarColor(a.user);
       const label = esc(a.displayName || a.user.split('@')[0]);
+      const kbdHint = idx < 9 ? `<kbd class="acct-kbd" aria-hidden="true">${idx + 1}</kbd>` : '';
+      const kbdTitle = idx < 9 ? ` title="ショートカット: ${idx + 1}"` : '';
       return `<div class="acct-item-row ${isActive ? 'active' : ''}">
-        <button type="button" class="acct-item ${isActive ? 'active' : ''}" data-switch-account="${esc(a.id)}">
+        <button type="button" class="acct-item ${isActive ? 'active' : ''}" data-switch-account="${esc(a.id)}"${kbdTitle}>
           <span class="avatar" style="background:${bg}">${esc(avatarInitial(a.displayName || a.user))}</span>
           <span class="acct-meta">
             <span class="acct-name" style="display:block">${label}</span>
             <span class="acct-email" style="display:block">${esc(a.user)}</span>
           </span>
           ${isActive ? '<span style="font-size:0.75rem;font-weight:700;color:var(--accent)">使用中</span>' : ''}
+          ${kbdHint}
         </button>
         ${copyBtnHtml(a.user)}
       </div>`;
@@ -6744,13 +6756,50 @@ html[data-theme="dark"] .toast {
   // ==========================================================================
   // Account Popover & Navigation Helpers
   // ==========================================================================
-  function toggleAccountPopover() {
+  function toggleAccountPopover(focusItem = false) {
     const open = el.accountPopover.classList.toggle('open');
     el.btnAccountMenu.setAttribute('aria-expanded', String(open));
+    if (open && focusItem) {
+      const target = el.popoverAccountList.querySelector('.acct-item.active')
+        || el.popoverAccountList.querySelector('[data-switch-account]')
+        || el.btnAddAccount;
+      target?.focus();
+    } else if (!open && el.accountPopover.contains(document.activeElement)) {
+      el.btnAccountMenu.focus();
+    }
   }
   function closeAccountPopover() {
+    const hadFocus = el.accountPopover.contains(document.activeElement);
     el.accountPopover.classList.remove('open');
     el.btnAccountMenu.setAttribute('aria-expanded', 'false');
+    if (hadFocus) el.btnAccountMenu.focus();
+  }
+  function switchAccount(acct) {
+    if (!acct) return;
+    if (acct.id !== state.activeId) {
+      state.activeId = acct.id;
+      saveAccounts();
+      closeAccountPopover();
+      toast(`${acct.user} に切り替えました`);
+      loadAccountSession(acct);
+    } else {
+      closeAccountPopover();
+    }
+  }
+  function cycleAccount(delta) {
+    const len = state.accounts.length;
+    if (len < 2) {
+      toast('切り替え先の別アカウントがありません');
+      return;
+    }
+    const curIdx = state.accounts.findIndex((a) => a.id === state.activeId);
+    const baseIdx = curIdx >= 0 ? curIdx : 0;
+    const nextIdx = (baseIdx + delta + len) % len;
+    switchAccount(state.accounts[nextIdx]);
+  }
+  function switchAccountByIndex(index) {
+    if (index < 0 || index >= state.accounts.length) return;
+    switchAccount(state.accounts[index]);
   }
   function closeDrawer() {
     el.shell.classList.remove('drawer-open');
@@ -6807,11 +6856,17 @@ html[data-theme="dark"] .toast {
       return;
     }
 
+    if (e.isComposing || e.keyCode === 229) return;
     if (isTypingTarget(e.target)) return;
     if (el.connectModal.classList.contains('open') || el.moveModal.classList.contains('open') || el.folderModal.classList.contains('open')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-    // Handle 'g' chord navigation (g+i Inbox, g+s Starred, g+t Sent, g+d Drafts)
+    if (el.shortcutsModal.classList.contains('open')) {
+      if (e.key === '?') { e.preventDefault(); el.shortcutsModal.classList.remove('open'); }
+      return;
+    }
+
+    // Handle 'g' chord navigation (g+i Inbox, g+s Starred, g+t Sent, g+d Drafts, g+a Account Menu)
     if (state.gChordActive) {
       state.gChordActive = false;
       clearTimeout(state.gChordTimer);
@@ -6820,6 +6875,7 @@ html[data-theme="dark"] .toast {
       if (k === 's') { e.preventDefault(); selectFolder('INBOX', 'starred'); return; }
       if (k === 't') { const f = findFolderByRole('sent'); if (f) { e.preventDefault(); selectFolder(f.name); } return; }
       if (k === 'd') { const f = findFolderByRole('drafts'); if (f) { e.preventDefault(); selectFolder(f.name); } return; }
+      if (k === 'a') { e.preventDefault(); toggleAccountPopover(true); return; }
     }
 
     if (e.key === 'g') {
@@ -6833,6 +6889,31 @@ html[data-theme="dark"] .toast {
     if (e.key === '/') { e.preventDefault(); el.searchInput.focus(); el.searchInput.select(); return; }
     if (e.key === 'c') { e.preventDefault(); openCompose(); return; }
     if (e.key === 'R' && e.shiftKey) { e.preventDefault(); refreshAll(false); return; }
+
+    // Account switching shortcuts (work globally in list, split, and reader views)
+    if (e.key === ']') { if (!e.repeat) { e.preventDefault(); cycleAccount(1); } return; }
+    if (e.key === '[') { if (!e.repeat) { e.preventDefault(); cycleAccount(-1); } return; }
+    if (!e.shiftKey && e.key >= '1' && e.key <= '9') {
+      const idx = Number(e.key) - 1;
+      if (!e.repeat && idx < state.accounts.length) {
+        e.preventDefault();
+        switchAccountByIndex(idx);
+      }
+      return;
+    }
+
+    // Keyboard navigation inside open Account Switcher popover (prevent list shortcuts from hijacking Enter/keys)
+    if (el.accountPopover.classList.contains('open')) {
+      const items = [...el.popoverAccountList.querySelectorAll('[data-switch-account]')];
+      if (items.length && (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'ArrowUp' || e.key === 'k')) {
+        e.preventDefault();
+        const cur = items.indexOf(document.activeElement);
+        const dir = (e.key === 'ArrowDown' || e.key === 'j') ? 1 : -1;
+        const next = cur >= 0 ? (cur + dir + items.length) % items.length : (dir > 0 ? 0 : items.length - 1);
+        items[next].focus();
+      }
+      return;
+    }
 
     if (state.openMessage) {
       if (e.key === 'u') { e.preventDefault(); closeReader(); return; }
@@ -6954,15 +7035,8 @@ html[data-theme="dark"] .toast {
       if (!btn) return;
       const id = btn.dataset.switchAccount;
       const acct = state.accounts.find((a) => a.id === id);
-      if (acct && acct.id !== state.activeId) {
-        state.activeId = acct.id;
-        saveAccounts();
-        closeAccountPopover();
-        toast(`${acct.user} に切り替えました`);
-        loadAccountSession(acct);
-      } else {
-        closeAccountPopover();
-      }
+      if (acct) switchAccount(acct);
+      else closeAccountPopover();
     });
 
     el.btnAddAccount.addEventListener('click', () => openConnectModal());

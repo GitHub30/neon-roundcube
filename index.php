@@ -364,6 +364,39 @@ final class NmDnsResolver
         }
 
         if ($ip === null) {
+            if (self::isPrivateNetworkAllowed()) {
+                $rawLocalHost = @gethostname();
+                if (is_string($rawLocalHost) && trim($rawLocalHost) !== '') {
+                    $localHost = strtolower(rtrim(trim($rawLocalHost), '.'));
+                    $validLocal = false;
+                    if (filter_var($localHost, FILTER_VALIDATE_IP) !== false) {
+                        $validLocal = self::isAllowedIp($localHost);
+                    } else {
+                        try {
+                            $localHost = self::normalizeDomain($localHost);
+                            $validLocal = true;
+                        } catch (InvalidArgumentException) {
+                            $validLocal = false;
+                        }
+                    }
+                    if ($validLocal) {
+                        $localIp = filter_var($localHost, FILTER_VALIDATE_IP) !== false ? $localHost : null;
+                        if ($localIp === null) {
+                            $resolvedLocal = @gethostbyname($localHost);
+                            if (is_string($resolvedLocal) && $resolvedLocal !== $localHost && self::isAllowedIp($resolvedLocal)) {
+                                $localIp = $resolvedLocal;
+                            }
+                        }
+                        return [
+                            'domain' => $domain,
+                            'ip' => $localIp,
+                            'ptr' => null,
+                            'host' => $localHost,
+                            'source' => 'gethostname',
+                        ];
+                    }
+                }
+            }
             return [
                 'domain' => $domain,
                 'ip' => null,
@@ -6550,6 +6583,8 @@ html[data-theme="dark"] .toast {
       const r = data.resolved;
       if (r.ptr) {
         el.ptrStatusText.innerHTML = `PTR検出: <code>${esc(r.domain)}</code> (${esc(r.ip)}) → <code>${esc(r.ptr)}</code>`;
+      } else if (r.source === 'gethostname') {
+        el.ptrStatusText.innerHTML = `IP不明 → サーバーホスト名取得 (gethostname): <code>${esc(r.host)}</code>${r.ip ? ` (${esc(r.ip)})` : ''}`;
       } else {
         el.ptrStatusText.innerHTML = `PTRなし (${esc(r.ip || 'IP不明')}) → フォールバック: <code>${esc(r.host)}</code>`;
       }

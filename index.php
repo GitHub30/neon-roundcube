@@ -13,6 +13,21 @@ declare(strict_types=1);
 error_reporting(E_ALL);
 
 // ============================================================================
+// 0. Server Configuration
+// ============================================================================
+// 内部ネットワーク / プライベートIP / localhost のメールサーバーへ接続を許可する場合は true に変更
+// （環境変数 NEONMAIL_ALLOW_PRIVATE_NETWORK=1 でも有効化可能。公開サーバーでは Basic 認証や IP 制限の併用を推奨）
+if (!defined('NM_ALLOW_PRIVATE_NETWORK')) {
+    $nmEnvAllowPrivate = getenv('NEONMAIL_ALLOW_PRIVATE_NETWORK');
+    define(
+        'NM_ALLOW_PRIVATE_NETWORK',
+        $nmEnvAllowPrivate !== false
+            ? in_array(strtolower(trim((string)$nmEnvAllowPrivate)), ['1', 'true', 'yes', 'on'], true)
+            : false
+    );
+}
+
+// ============================================================================
 // 1. CORS & Security Headers
 // ============================================================================
 header('Access-Control-Allow-Origin: *');
@@ -114,10 +129,26 @@ final class NmDnsResolver
         return $email;
     }
 
+    public static function isPrivateNetworkAllowed(): bool
+    {
+        return defined('NM_ALLOW_PRIVATE_NETWORK') && (bool)NM_ALLOW_PRIVATE_NETWORK;
+    }
+
+    public static function isAllowedIp(string $ip): bool
+    {
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+        if (self::isPrivateNetworkAllowed()) {
+            return true;
+        }
+        return self::isPublicIp($ip);
+    }
+
     public static function normalizeDomain(string $domain): string
     {
         $domain = trim(rtrim($domain, '.'));
-        if ($domain === '' || preg_match('/[\r\n\0\s\/:@]/', $domain)) {
+        if ($domain === '' || strlen($domain) > 253 || preg_match('/[\r\n\0\s\/:@]/', $domain)) {
             throw new InvalidArgumentException('ドメイン名が不正です。');
         }
         if (function_exists('idn_to_ascii') && preg_match('/[^\x20-\x7E]/', $domain)) {
@@ -127,7 +158,10 @@ final class NmDnsResolver
             }
         }
         $domain = strtolower($domain);
-        if (!preg_match('/^(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/', $domain)) {
+        $pattern = self::isPrivateNetworkAllowed()
+            ? '/^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?)*$/'
+            : '/^(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/';
+        if (!preg_match($pattern, $domain)) {
             throw new InvalidArgumentException('有効なドメイン名ではありません。');
         }
         return $domain;
@@ -262,8 +296,8 @@ final class NmDnsResolver
             return ['ptr' => strtolower(rtrim($host, '.')), 'source' => 'ptr'];
         }
 
-        // Fallback when container/local stub resolver does not answer PTR queries
-        if ($arpa !== null) {
+        // Fallback when container/local stub resolver does not answer PTR queries (public IPs only)
+        if ($arpa !== null && self::isPublicIp($ip)) {
             $doh = self::lookupPtrViaDoh($arpa);
             if ($doh !== null && $doh !== $ip) {
                 return ['ptr' => $doh, 'source' => 'ptr-doh'];
@@ -288,7 +322,7 @@ final class NmDnsResolver
         $aRecords = @dns_get_record($domain, DNS_A);
         if (is_array($aRecords)) {
             foreach ($aRecords as $rec) {
-                if (!empty($rec['ip']) && self::isPublicIp((string)$rec['ip'])) {
+                if (!empty($rec['ip']) && self::isAllowedIp((string)$rec['ip'])) {
                     $ip = (string)$rec['ip'];
                     break;
                 }
@@ -296,7 +330,7 @@ final class NmDnsResolver
         }
         if ($ip === null) {
             $resolved = @gethostbyname($domain);
-            if (is_string($resolved) && $resolved !== $domain && self::isPublicIp($resolved)) {
+            if (is_string($resolved) && $resolved !== $domain && self::isAllowedIp($resolved)) {
                 $ip = $resolved;
             }
         }
@@ -304,7 +338,7 @@ final class NmDnsResolver
             $aaaaRecords = @dns_get_record($domain, DNS_AAAA);
             if (is_array($aaaaRecords)) {
                 foreach ($aaaaRecords as $rec) {
-                    if (!empty($rec['ipv6']) && self::isPublicIp((string)$rec['ipv6'])) {
+                    if (!empty($rec['ipv6']) && self::isAllowedIp((string)$rec['ipv6'])) {
                         $ip = (string)$rec['ipv6'];
                         break;
                     }
@@ -320,7 +354,7 @@ final class NmDnsResolver
                     $mxHost = rtrim((string)($mx['target'] ?? ''), '.');
                     if ($mxHost !== '') {
                         $mxIp = @gethostbyname($mxHost);
-                        if (is_string($mxIp) && $mxIp !== $mxHost && self::isPublicIp($mxIp)) {
+                        if (is_string($mxIp) && $mxIp !== $mxHost && self::isAllowedIp($mxIp)) {
                             $ip = $mxIp;
                             break;
                         }
@@ -342,10 +376,10 @@ final class NmDnsResolver
         $ptrResult = self::resolvePtrForIp($ip);
         $ptrHost = $ptrResult['ptr'];
 
-        // Verify PTR hostname itself looks valid and doesn't point to a private/loopback IP
+        // Verify PTR hostname itself looks valid and doesn't point to a blocked IP
         if ($ptrHost !== null) {
             $ptrIp = @gethostbyname($ptrHost);
-            if (filter_var($ptrIp, FILTER_VALIDATE_IP) !== false && !self::isPublicIp($ptrIp)) {
+            if (filter_var($ptrIp, FILTER_VALIDATE_IP) !== false && !self::isAllowedIp($ptrIp)) {
                 $ptrHost = null;
             }
         }
@@ -360,7 +394,7 @@ final class NmDnsResolver
     }
 
     /**
-     * Validate user-provided or resolved target host/port and return a pinned public IP
+     * Validate user-provided or resolved target host/port and return a pinned IP
      * to defend against SSRF and DNS rebinding attacks.
      */
     public static function validateAndPinTarget(string $host, int $port): array
@@ -375,7 +409,7 @@ final class NmDnsResolver
 
         // If raw IP
         if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            if (!self::isPublicIp($host)) {
+            if (!self::isAllowedIp($host)) {
                 throw new InvalidArgumentException('プライベートIP・ローカルホストへの接続はセキュリティ上禁止されています。');
             }
             $connectIp = str_contains($host, ':') ? '[' . $host . ']' : $host;
@@ -414,9 +448,9 @@ final class NmDnsResolver
             throw new RuntimeException("サーバー ({$normalized}) のIPアドレスを解決できませんでした。");
         }
 
-        // Reject if ANY resolved address is non-public (prevents dual-homed / rebinding tricks)
+        // Reject if ANY resolved address is not allowed (prevents dual-homed / rebinding tricks)
         foreach ($ips as $candidateIp) {
-            if (!self::isPublicIp($candidateIp)) {
+            if (!self::isAllowedIp($candidateIp)) {
                 throw new InvalidArgumentException('内部ネットワークを指すホストには接続できません。');
             }
         }

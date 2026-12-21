@@ -143,3 +143,6 @@ https://your-domain.example/?user=admin@example.com&password=your_password
 - **必ず HTTPS 環境で運用してください**（Service Worker / PWA インストールおよび通信経路の暗号化のため）。
 - 接続情報はブラウザの `localStorage` に保存されます。共有 PC 等で利用した場合は、利用後に右上のアカウントメニューから「削除」を実行してください。
 - `?user=...&password=...` 形式の URL にはパスワードが含まれるため、他者への共有やブックマーク・アクセスログへの記録には十分注意してください。
+- **内部ネットワーク / プライベート IP への接続（`NM_ALLOW_PRIVATE_NETWORK`）**:
+  - デフォルトでは SSRF 対策として `127.0.0.1`・`10.0.0.0/8`・`172.16.0.0/12`・`192.168.0.0/16` 等のプライベート IP をブロックしています。
+  - 同一サーバー上のメールや社内 LAN / ローカル開発環境のメールサーバーへ接続したい場合は、`index.php` 先頭の `NM_ALLOW_PRIVATE_NETWORK` を `true` に変更するか、サーバー環境変数 `NEONMAIL_ALLOW_PRIVATE_NETWORK=1` を設定してください（公開サーバーで有効にする場合は Basic 認証や IP 制限などのアクセス制御を必ず併用してください）。
